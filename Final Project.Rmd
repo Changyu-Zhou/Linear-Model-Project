@@ -75,10 +75,110 @@ ggcorrplot(
 
 ## Part 2. Full regression model
 
+The response is alcohol content (% by volume). `quality` is an ordinal expert score, not a physicochemical property, so it is excluded and the model uses the ten physicochemical predictors.
+
 ```{r}
 
-full_model <- lm(quality~.,data = wine)
+full_model <- lm(alcohol ~ . - quality, data = wine)
 summary(full_model)
-plot(full_model)
 ```
+
+## Part 3. Diagnostics of the full model
+
+```{r}
+
+n <- nrow(wine)
+p <- length(coef(full_model))
+res <- residuals(full_model)
+fit <- fitted(full_model)
+```
+
+### (a) Constant variance
+
+```{r, fig.height=4}
+
+par(mfrow = c(1, 2))
+plot(fit, res, xlab = "Fitted", ylab = "Residuals", main = "Residuals vs Fitted")
+abline(h = 0, col = "red")
+plot(fit, sqrt(abs(res)), xlab = "Fitted", ylab = expression(sqrt(abs(hat(epsilon)))),
+     main = "Scale-Location")
+par(mfrow = c(1, 1))
+
+# Regress |residuals| on fitted values: a significant slope suggests non-constant variance
+summary(lm(abs(res) ~ fit))$coefficients
+```
+
+```{r, fig.height=7}
+
+# Residuals against each predictor
+preds <- setdiff(names(wine), c("alcohol", "quality"))
+par(mfrow = c(3, 4), mar = c(4, 4, 1, 1))
+for (v in preds) {
+  plot(wine[[v]], res, xlab = v, ylab = "Residuals", pch = 16, cex = 0.4,
+       col = rgb(0, 0, 0, 0.3))
+  abline(h = 0, col = "red")
+}
+par(mfrow = c(1, 1))
+```
+
+The residuals spread out as the fitted values increase. The slope of |residuals| on fitted values is positive and significant, so the error variance grows mildly. The residuals-vs-fitted plot also bends slightly upward at both ends, which hints at some unmodeled curvature.
+
+### (b) Normality
+
+```{r, fig.height=4}
+
+par(mfrow = c(1, 2))
+qqnorm(res, ylab = "Residuals", main = "Normal Q-Q")
+qqline(res, col = "red")
+hist(res, breaks = 40, xlab = "Residuals", main = "Histogram of residuals")
+par(mfrow = c(1, 1))
+
+shapiro.test(res)
+moments::skewness(res)
+```
+
+The Shapiro-Wilk test rejects normality. With n = 1599 the test is very sensitive, but the Q-Q plot confirms the departure: the upper tail is heavier than normal and the residuals are right-skewed. This motivates the Box-Cox transformation in a later part.
+
+### (c) Leverage
+
+```{r}
+
+h <- hatvalues(full_model)
+cat("Rule-of-thumb cutoff 2p/n =", round(2 * p / n, 4), "\n")
+cat("Number of high-leverage points:", sum(h > 2 * p / n), "\n")
+head(sort(h, decreasing = TRUE), 5)
+
+faraway::halfnorm(h, nlab = 4, labs = rownames(wine), ylab = "Leverages")
+```
+
+The highest-leverage wines have extreme residual sugar or chlorides; these predictors have long right tails.
+
+### (d) Outliers
+
+```{r}
+
+stud <- rstudent(full_model)
+bonf <- qt(1 - 0.05 / (2 * n), n - p - 1)
+cat("Bonferroni critical value:", round(bonf, 3), "\n")
+cat("Outliers (|t| > critical value):", which(abs(stud) > bonf), "\n")
+head(stud[order(-abs(stud))], 5)
+```
+
+No studentized residual exceeds the Bonferroni critical value, so there are no outliers.
+
+### (e) Influential points
+
+```{r}
+
+cook <- cooks.distance(full_model)
+cat("Cook's D > 4/n:", sum(cook > 4 / n), "\n")
+cat("Cook's D > 0.5:", sum(cook > 0.5), "\n")
+head(sort(cook, decreasing = TRUE), 5)
+
+faraway::halfnorm(cook, nlab = 4, labs = rownames(wine), ylab = "Cook's distance")
+plot(full_model, which = 5)
+wine[order(-cook)[1:4], ]
+```
+
+All Cook's distances are far below 0.5, so no single wine drives the fit. The largest values belong to high-sugar wines (observations 1575, 481, 1475 and 1477; rows 1475 and 1477 are identical).
 
