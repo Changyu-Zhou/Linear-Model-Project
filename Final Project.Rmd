@@ -1,0 +1,84 @@
+---
+title: "Final Project-SDS5130/4130 Linear Statistical Models"
+author: "Final Project Group os SDS 5130/4130"
+date: `r Sys.Date()`
+output: pdf_document
+---
+
+## Part 1. Load Data and descriptive statistics
+
+Here we will create the descriptive statistics table to check all variables.
+
+```{r}
+
+library(moments)
+library(data.table)
+wine <- read.csv("winequality-red.csv",header = TRUE)
+descriptive <- function(data) {
+  res_list <- vector("list", ncol(data))
+  for (i in seq_along(data)) {
+    col_data <- data[[i]]
+    res_list[[i]] <- data.frame(
+      Variable = names(data)[i],
+      Obs_num = length(col_data),
+      Mean_Value = mean(col_data, na.rm = TRUE),
+      Min_Value = min(col_data, na.rm = TRUE),
+      Quantile_25 = as.numeric(quantile(col_data, 0.25, na.rm = TRUE)),
+      Median = median(col_data, na.rm = TRUE),
+      Quantile_75 = as.numeric(quantile(col_data, 0.75, na.rm = TRUE)),
+      Max_Value = max(col_data, na.rm = TRUE),
+      Missing_Value = sum(is.na(col_data)),
+      Skewness = skewness(col_data, na.rm = TRUE),
+      Kurtosis = kurtosis(col_data, na.rm = TRUE)
+    )
+  }
+  result <- do.call(rbind, res_list)
+  
+  return(result)
+}
+
+descriptive(wine)
+```
+
+And use `heatmap()` to illustrate the correlations between features.
+
+```{r}
+
+library(ggcorrplot)
+library(ggplot2)
+ggcorrplot(
+  corr_matrix,
+  outline.color = "white",
+  sig.level = 0.05,
+  insig = "blank",
+  lab = TRUE,
+  lab_size = 2.8,
+  digits = 2,
+  colors = c("#3B4CC0", "#F7F7F7", "#B40426")
+) +
+  labs(
+    title = "Red Wine Physicochemical Properties",
+    subtitle = "Pearson correlation (insignificant pairs at p > 0.05 are blank)",
+    fill = "Corr"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5, size = 14),
+    plot.subtitle = element_text(hjust = 0.5, color = "gray40", size = 10),
+    axis.title = element_blank(),
+    axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1, color = "black"),
+    axis.text.y = element_text(color = "black"),
+    panel.grid = element_blank(),
+    legend.position = "right"
+  )
+```
+
+## Part 2. Full regression model
+
+```{r}
+
+full_model <- lm(quality~.,data = wine)
+summary(full_model)
+plot(full_model)
+```
+
