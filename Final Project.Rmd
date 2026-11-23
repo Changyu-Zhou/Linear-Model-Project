@@ -46,6 +46,7 @@ And use `heatmap()` to illustrate the correlations between features.
 
 library(ggcorrplot)
 library(ggplot2)
+corr_matrix <- cor(wine)
 ggcorrplot(
   corr_matrix,
   outline.color = "white",
@@ -181,4 +182,28 @@ wine[order(-cook)[1:4], ]
 ```
 
 All Cook's distances are far below 0.5, so no single wine drives the fit. The largest values belong to high-sugar wines (observations 1575, 481, 1475 and 1477; rows 1475 and 1477 are identical).
+
+## Part 4. Causal interpretation
+
+
+
+```{r}
+
+predictors <- setdiff(names(wine), c("alcohol", "quality"))
+causal_model <- lm(reformulate(predictors, response = "alcohol"), data = wine)
+
+terms <- c("density", "residual.sugar")
+increments <- c(0.001, 1)
+ci <- confint(causal_model, parm = terms)
+
+data.frame(
+  variable = terms,
+  increase = increments,
+  estimate = unname(coef(causal_model)[terms]) * increments,
+  lower_95 = ci[, 1] * increments,
+  upper_95 = ci[, 2] * increments,
+  row.names = NULL
+)
+
+```
 
