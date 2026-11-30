@@ -1,6 +1,6 @@
 ---
 title: "Final Project-SDS5130/4130 Linear Statistical Models"
-author: "Final Project Group os SDS 5130/4130"
+author: "Changyu Zhou-Final Project Group Member of SDS 5130/4130"
 date: `r Sys.Date()`
 output: pdf_document
 ---
@@ -59,7 +59,6 @@ ggcorrplot(
 ) +
   labs(
     title = "Red Wine Physicochemical Properties",
-    subtitle = "Pearson correlation (insignificant pairs at p > 0.05 are blank)",
     fill = "Corr"
   ) +
   theme_minimal(base_size = 11) +
@@ -122,7 +121,7 @@ for (v in preds) {
 par(mfrow = c(1, 1))
 ```
 
-The residuals spread out as the fitted values increase. The slope of |residuals| on fitted values is positive and significant, so the error variance grows mildly. The residuals-vs-fitted plot also bends slightly upward at both ends, which hints at some unmodeled curvature.
+The residuals spread out as the fitted values increase. The slope of \|residuals\| on fitted values is positive and significant, so the error variance grows mildly. The residuals-vs-fitted plot also bends slightly upward at both ends, which hints at some unmodeled curvature.
 
 ### (b) Normality
 
@@ -185,25 +184,248 @@ All Cook's distances are far below 0.5, so no single wine drives the fit. The la
 
 ## Part 4. Causal interpretation
 
+The data are observational and describe finished wines. During fermentation, sugar is consumed and ethanol is produced. Ethanol can itself lower the density of the finished wine, while dissolved substances such as residual sugar also contribute to density. Thus, density is useful for predicting alcohol from measurements on a finished wine, but its coefficient cannot identify what would happen if a winemaker intervened on density. Residual sugar is also measured after fermentation and cannot stand in for the initial sugar concentration.
 
+The table reports changes in predicted alcohol in percentage points with the other nine predictors held fixed. Because Part 3 shows unequal residual spread, the intervals use HC3 heteroskedasticity-robust standard errors.
 
-```{r}
-
-predictors <- setdiff(names(wine), c("alcohol", "quality"))
-causal_model <- lm(reformulate(predictors, response = "alcohol"), data = wine)
-
-terms <- c("density", "residual.sugar")
+```{r causal-associations}
+association_terms <- c("density", "residual.sugar")
 increments <- c(0.001, 1)
-ci <- confint(causal_model, parm = terms)
-
-data.frame(
-  variable = terms,
-  increase = increments,
-  estimate = unname(coef(causal_model)[terms]) * increments,
-  lower_95 = ci[, 1] * increments,
-  upper_95 = ci[, 2] * increments,
-  row.names = NULL
+design <- model.matrix(full_model)
+bread <- solve(crossprod(design))
+adjusted_residuals <- residuals(full_model) / (1 - hatvalues(full_model))
+hc3 <- bread %*% crossprod(design * adjusted_residuals) %*% bread
+estimate <- unname(coef(full_model)[association_terms]) * increments
+se <- sqrt(diag(hc3))[match(association_terms, colnames(design))] * increments
+critical <- qt(0.975, df.residual(full_model))
+association_table <- data.frame(
+  Predictor = association_terms, Increase = increments, Estimate = estimate,
+  Lower.95 = estimate - critical * se, Upper.95 = estimate + critical * se
 )
-
+knitr::kable(association_table, digits = 4, row.names = FALSE)
 ```
 
+A 0.001-unit higher density corresponds to about `r sprintf("%.2f", abs(estimate[1]))` percentage points lower predicted alcohol. A 1-unit higher residual sugar corresponds to about `r sprintf("%.2f", estimate[2])` percentage points higher predicted alcohol at the same density and other measured properties. Fermentation conditions and initial composition are unavailable, so these comparisons do not establish causal effects.
+
+## Part 5. Box-Cox transformation
+
+All alcohol values are positive. We profile the Box-Cox parameter using the full predictor set and retain all observations. The profile confidence interval assesses whether the identity transformation ($\lambda = 1$) is compatible with the likelihood criterion.
+
+```{r box-cox-profile, fig.height=4}
+
+stopifnot(all(wine$alcohol > 0))
+predictors <- attr(terms(full_model), "term.labels")
+bc_profile <- MASS::boxcox(full_model, lambda = seq(-3, 3, by = 0.01),
+                          interp = FALSE, plotit = TRUE)
+bc_lambda <- bc_profile$x[which.max(bc_profile$y)]
+bc_interval <- range(bc_profile$x[
+  bc_profile$y >= max(bc_profile$y) - qchisq(0.95, df = 1) / 2
+])
+bc_data <- wine
+bc_data$bc_alcohol <- if (abs(bc_lambda) < 1e-8) {
+  log(wine$alcohol)
+} else {
+  expm1(bc_lambda * log(wine$alcohol)) / bc_lambda
+}
+bc_model <- lm(reformulate(predictors, response = "bc_alcohol"), data = bc_data)
+cat("Box-Cox lambda:", bc_lambda, "\nApproximate 95% profile interval:",
+    bc_interval, "\n")
+```
+
+```{r box-cox-diagnostics, fig.height=4}
+diagnostic_plots <- function(model, errors = residuals(model)) {
+  old_par <- par(mfrow = c(1, 3), mar = c(4, 4, 2, 1))
+  on.exit(par(old_par))
+  plot(fitted(model), errors, xlab = "Fitted", ylab = "Residuals",
+       main = "Residuals vs fitted", pch = 16, cex = 0.45)
+  abline(h = 0, col = "red")
+  lines(lowess(fitted(model), errors), col = "steelblue", lwd = 2)
+  plot(fitted(model), sqrt(abs(errors / sd(errors))), xlab = "Fitted",
+       ylab = "Sqrt. absolute scaled residuals", main = "Scale-location",
+       pch = 16, cex = 0.45, cex.lab = 0.75)
+  qqnorm(errors, main = "Normal Q-Q", pch = 16, cex = 0.45)
+  qqline(errors, col = "red")
+}
+
+residual_summary <- function(model, errors = residuals(model)) {
+  spread <- cor.test(abs(errors), fitted(model), method = "spearman", exact = FALSE)
+  normality <- shapiro.test(errors)
+  c(Spread.rho = unname(spread$estimate), Spread.p = spread$p.value,
+    Skewness = moments::skewness(errors), Shapiro.W = unname(normality$statistic),
+    Shapiro.p = normality$p.value)
+}
+residual_table <- function(statistics) {
+  formatted <- as.data.frame(statistics)
+  for (column in c("Spread.p", "Shapiro.p")) {
+    formatted[[column]] <- format.pval(formatted[[column]], digits = 3, eps = 1e-16)
+  }
+  knitr::kable(formatted, digits = 4)
+}
+
+diagnostic_plots(bc_model)
+bc_comparison <- rbind(OLS = residual_summary(full_model),
+                       Box.Cox = residual_summary(bc_model))
+residual_table(bc_comparison)
+```
+
+The estimated power is `r sprintf("%.2f", bc_lambda)`, with an approximate 95% profile interval of `r sprintf("[%.2f, %.2f]", bc_interval[1], bc_interval[2])`. The spread statistic is the rank correlation between absolute residuals and fitted values. The transformation brings the spread correlation close to zero and reduces right skew. The Q-Q plot still shows tail departures and the Shapiro-Wilk test still rejects normality. The Shapiro-Wilk p-values serve as residual diagnostics because residuals from a fitted model are dependent.
+
+## Part 6. Weighted least squares
+
+To keep alcohol in percentage points, we also fit a weighted model on the original scale. We screen the ten predictors using Spearman correlations with the absolute OLS residuals and use the strongest one as a variance predictor. We regress the leverage-adjusted squared residuals on this predictor using a Gamma model with a log link. Its fitted values are positive variance estimates, and their reciprocals are the WLS weights. The selection and diagnostics are exploratory because both use the same observations.
+
+```{r variance-model, fig.height=4}
+spread_by_predictor <- vapply(wine[predictors], function(x) {
+  cor(x, abs(residuals(full_model)), method = "spearman")
+}, numeric(1))
+spread_by_predictor <- spread_by_predictor[order(-abs(spread_by_predictor))]
+knitr::kable(data.frame(Predictor = names(spread_by_predictor),
+                       Spread.rho = unname(spread_by_predictor)), digits = 4)
+
+variance_predictor <- names(spread_by_predictor)[1]
+variance_data <- wine[predictors]
+variance_data$squared_error <- pmax(
+  residuals(full_model)^2 / (1 - hatvalues(full_model)), .Machine$double.eps
+)
+variance_model <- glm(reformulate(variance_predictor, "squared_error"),
+                      data = variance_data, family = Gamma(link = "log"))
+wine_weights <- 1 / fitted(variance_model)
+wls_model <- lm(formula(full_model), data = wine, weights = wine_weights)
+weighted_errors <- residuals(wls_model) * sqrt(wine_weights)
+diagnostic_plots(wls_model, weighted_errors)
+wls_comparison <- rbind(OLS = residual_summary(full_model),
+                        WLS = residual_summary(wls_model, weighted_errors))
+residual_table(wls_comparison)
+
+spread_at_predictor <- c(
+  OLS = cor(abs(residuals(full_model)), wine[[variance_predictor]], method = "spearman"),
+  WLS = cor(abs(weighted_errors), wine[[variance_predictor]], method = "spearman")
+)
+knitr::kable(t(spread_at_predictor), digits = 4,
+             caption = "Residual spread association with the variance predictor")
+```
+
+`r variance_predictor` has the strongest observed association with residual spread. On that predictor, the spread correlation changes from `r sprintf("%.3f", spread_at_predictor["OLS"])` for OLS to `r sprintf("%.3f", spread_at_predictor["WLS"])` for weighted residuals. The weighted residuals still show increasing spread with fitted values, so the single-predictor variance model captures only part of the pattern.
+
+## Part 7. Multicollinearity
+
+Each VIF is $1/(1-R_j^2)$, where $R_j^2$ is obtained by regressing predictor $j$ on the remaining predictors. Large VIFs indicate that the corresponding partial slopes are harder to estimate precisely.
+
+```{r variance-inflation}
+vifs <- vapply(predictors, function(variable) {
+  auxiliary <- lm(reformulate(setdiff(predictors, variable), response = variable),
+                  data = wine)
+  1 / (1 - summary(auxiliary)$r.squared)
+}, numeric(1))
+vifs <- sort(vifs, decreasing = TRUE)
+knitr::kable(data.frame(Predictor = names(vifs), VIF = unname(vifs)), digits = 2)
+knitr::kable(cor(wine[c("density", "fixed.acidity", "pH")]), digits = 2)
+so2_correlation <- cor(wine$free.sulfur.dioxide, wine$total.sulfur.dioxide)
+```
+
+The largest VIF belongs to `r names(vifs)[1]` (`r sprintf("%.2f", max(vifs))`). Density, fixed acidity, and pH have related measurements, as shown in the correlation table. The two sulfur dioxide measurements have a Pearson correlation of `r sprintf("%.2f", so2_correlation)`. VIFs account for the joint relationship with all other predictors.
+
+## Part 8. Backward and forward selection
+
+Both procedures use AIC on the original alcohol scale and the same observations. Backward selection starts with the full model. Forward selection starts with the intercept and can add any of the ten physicochemical predictors. We carry forward the candidate with the lower AIC, using the backward fit if the criteria tie.
+
+```{r variable-selection}
+null_model <- lm(alcohol ~ 1, data = wine)
+selection_scope <- list(lower = formula(null_model),
+                        upper = reformulate(predictors, response = "alcohol"))
+backward_model <- step(full_model, scope = selection_scope,
+                       direction = "backward", trace = 0)
+forward_model <- step(null_model, scope = selection_scope,
+                      direction = "forward", trace = 0)
+selection_models <- list(Backward = backward_model, Forward = forward_model)
+selection_aic <- vapply(selection_models, AIC, numeric(1))
+selected_method <- names(which.min(selection_aic))
+selected_model <- selection_models[[selected_method]]
+selected_terms <- attr(terms(selected_model), "term.labels")
+
+selection_table <- data.frame(
+  Model = c("Full", names(selection_models)),
+  Predictors = c(length(predictors), lengths(lapply(selection_models, function(m) {
+    attr(terms(m), "term.labels")
+  }))),
+  AIC = c(AIC(full_model), unname(selection_aic)),
+  Adjusted.R2 = vapply(c(list(Full = full_model), selection_models),
+                       function(m) summary(m)$adj.r.squared, numeric(1)),
+  row.names = NULL
+)
+knitr::kable(selection_table, digits = 4)
+# The step() paths report extractAIC(), which differs from AIC() by a constant.
+cat("Backward path:\n")
+print(backward_model$anova)
+cat("Forward path:\n")
+print(forward_model$anova)
+cat("Selected formula:\n")
+print(formula(selected_model))
+```
+
+Both searches retain the same nine predictors and drop free sulfur dioxide. The decrease in AIC is less than one point, and adjusted R-squared is effectively unchanged.
+
+## Part 9. Diagnostics of the selected model
+
+```{r selected-residual-plots, fig.height=4}
+diagnostic_plots(selected_model)
+residual_table(rbind(Full = residual_summary(full_model),
+                     Selected = residual_summary(selected_model)))
+```
+
+```{r selected-residuals-by-predictor, fig.height=8}
+selected_res <- residuals(selected_model)
+selected_predictor_plots <- function() {
+  old_par <- par(mfrow = c(ceiling(length(selected_terms) / 3), 3), mar = c(4, 4, 1, 1))
+  on.exit(par(old_par))
+  for (variable in selected_terms) {
+    plot(wine[[variable]], selected_res, xlab = variable, ylab = "Residuals",
+         pch = 16, cex = 0.45)
+    abline(h = 0, col = "red")
+  }
+}
+selected_predictor_plots()
+```
+
+```{r selected-influence, fig.height=4}
+selected_n <- nobs(selected_model)
+selected_rank <- selected_model$rank
+selected_h <- hatvalues(selected_model)
+selected_t <- rstudent(selected_model)
+selected_d <- cooks.distance(selected_model)
+leverage_cutoff <- 2 * selected_rank / selected_n
+outlier_cutoff <- qt(1 - 0.05 / (2 * selected_n), df.residual(selected_model) - 1)
+cook_cutoff <- 4 / selected_n
+
+flags <- c(High.leverage = sum(selected_h > leverage_cutoff),
+           Bonferroni.outliers = sum(abs(selected_t) > outlier_cutoff),
+           Cook.above.4.over.n = sum(selected_d > cook_cutoff),
+           Cook.above.0.5 = sum(selected_d > 0.5))
+knitr::kable(t(flags))
+most_influential <- head(order(selected_d, decreasing = TRUE), 5)
+top_diagnostics <- function(values, order_by) {
+  rows <- head(order(order_by, decreasing = TRUE), 5)
+  data.frame(Row = names(values)[rows], Value = unname(values[rows]))
+}
+knitr::kable(top_diagnostics(selected_h, selected_h), digits = 4,
+             caption = "Highest leverage")
+knitr::kable(top_diagnostics(selected_t, abs(selected_t)), digits = 4,
+             caption = "Largest absolute studentized residuals")
+knitr::kable(top_diagnostics(selected_d, selected_d), digits = 4,
+             caption = "Largest Cook's distances")
+
+influence_plots <- function() {
+  old_par <- par(mfrow = c(1, 3), mar = c(4, 4, 2, 1))
+  on.exit(par(old_par))
+  faraway::halfnorm(selected_h, nlab = 4, ylab = "Leverage")
+  faraway::halfnorm(selected_d, nlab = 4, ylab = "Cook's distance")
+  plot(selected_model, which = 5, sub.caption = "")
+}
+influence_plots()
+```
+
+The selected model flags `r flags["High.leverage"]` observations by the $2p/n$ rule and `r flags["Bonferroni.outliers"]` by the Bonferroni studentized-residual cutoff. The largest Cook's distance is `r sprintf("%.3f", max(selected_d))` at row `r names(selected_d)[most_influential[1]]`. The $4/n$ cutoff screens for observations worth inspecting. All observations are retained.
+
+## Conclusion
+
+The full model explains `r sprintf("%.1f", 100 * summary(full_model)$r.squared)` percent of the in-sample variation in alcohol. The selected original-scale model retains `r length(selected_terms)` predictors and has adjusted $R^2$ of `r sprintf("%.3f", summary(selected_model)$adj.r.squared)`. Its Shapiro-Wilk statistic is `r sprintf("%.3f", shapiro.test(selected_res)$statistic)`, and its residual spread correlation with fitted values is `r sprintf("%.3f", residual_summary(selected_model)["Spread.rho"])`. Removing a predictor through AIC does not by itself address departures from constant variance or normality. These results describe prediction from finished-wine measurements in the study sample. Out-of-sample prediction accuracy and the effects of changing fermentation conditions were not estimated.
